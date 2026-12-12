@@ -19,6 +19,7 @@
 #include <new>
 #include "VSEngine.h"
 #include "dsp/vs_natural.h"
+#include "dsp/vs_polish.h"
 #include "ai/VSAIEngine.h"
 #include "license/VSLicense.h"
 #ifdef VS_STRETCH
@@ -55,13 +56,21 @@ struct FastEng {
 #endif
     float sr = 48000.f;
     FBq hp, lp; int mode = -1;
+    int delay = 0;          // 0 Direct, 1 Soigné, 2 Maximum
+    VSPolish polish;
 };
-static FastEng *fast_new(float sr) {
+// Plus de délai = analyse plus longue et plus de recouvrement : voix plus lisse, moins « métallique ».
+static const float kDelayBlock[3]    = {0.12f, 0.16f, 0.20f};     // secondes
+static const float kDelayInterval[3] = {0.03f, 0.016f, 0.0125f};
+static FastEng *fast_new(float sr, int delay) {
     FastEng *f = new (std::nothrow) FastEng();
     if (!f) return NULL;
     f->sr = sr;
+    f->delay = (delay >= 0 && delay <= 2) ? delay : 0;
+    vs_polish_init(&f->polish, sr);
 #ifdef VS_STRETCH
-    f->st.presetDefault(1, sr, true);
+    if (f->delay == 0) f->st.presetDefault(1, sr, true);
+    else f->st.configure(1, (int)(sr * kDelayBlock[f->delay]), (int)(sr * kDelayInterval[f->delay]), true);
     f->st.setFormantBase(110.f / sr);
 #else
     vs_pitch_init(&f->p, sr);
@@ -99,22 +108,24 @@ static void fast_process(FastEng *f, const float *in, float *out, int n, const V
     vs_pitch_chunk(&f->p, in, out, n, exp2f(semi / 12.f), exp2f(formSemi / 12.f));
 #endif
     for (int i = 0; i < n; i++) out[i] = fbq_run(&f->hp, fbq_run(&f->lp, out[i]));
+    if (f->delay > 0) vs_polish_run(&f->polish, out, n, s->eq, s->deesser);   // finition (Soigné / Maximum)
 }
 
 // ───────────────────────── instance de moteur ─────────────────────────
 struct VSInst {
     int run;            // VS_RUN_*
+    int var;            // Rapide : niveau de délai
     float sr;
     VSNat *nat;
     FastEng *fast;
     VSAI *ai;
 };
-static VSInst *inst_create(int run, float sr) {          // thread de service uniquement
+static VSInst *inst_create(int run, float sr, int var) {          // thread de service uniquement
     VSInst *i = (VSInst *)calloc(1, sizeof(VSInst));
     if (!i) return NULL;
-    i->run = run; i->sr = sr;
+    i->run = run; i->sr = sr; i->var = run == VS_RUN_FAST ? var : 0;
     switch (run) {
-        case VS_RUN_FAST: i->fast = fast_new(sr); if (!i->fast) { free(i); return NULL; } break;
+        case VS_RUN_FAST: i->fast = fast_new(sr, var); if (!i->fast) { free(i); return NULL; } break;
         case VS_RUN_NATURAL:
         case VS_RUN_NATURAL_ECO: i->nat = vs_nat_create(sr); if (!i->nat) { free(i); return NULL; } break;
         case VS_RUN_AI: i->ai = vs_ai_create(sr); if (!i->ai) { free(i); return NULL; } break;
@@ -250,6 +261,7 @@ typedef struct {
     VSInst *cur;
     int busy;
     int want;
+    int wantVar;            // niveau de délai voulu pour Rapide
     uint64_t lastUse;
     int failedRun;          // dernier moteur dont la création a échoué
     float loadEma; int over, spikes;
@@ -291,8 +303,9 @@ static void *worker_main(void *arg) {
             }
             int want = LD(s->want);
             VSInst *cur = LD(s->cur);
-            if (want >= 0 && want != VS_RUN_FAILSAFE && (!cur || cur->run != want) && s->failedRun != want) {
-                VSInst *ni = inst_create(want, s->sr);
+            int wv = want == VS_RUN_FAST ? LD(s->wantVar) : 0;
+            if (want >= 0 && want != VS_RUN_FAILSAFE && (!cur || cur->run != want || cur->var != wv) && s->failedRun != want) {
+                VSInst *ni = inst_create(want, s->sr, wv);
                 if (!ni) { s->failedRun = want; continue; }
                 VSInst *old = __atomic_exchange_n(&s->cur, ni, __ATOMIC_SEQ_CST);
                 wait_not_busy(s);
@@ -324,7 +337,7 @@ static Slot *slot_get(void *key, float sr, uint64_t t) {
         int exp = SL_FREE;
         if (__atomic_compare_exchange_n(&s->state, &exp, SL_PENDING, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
             s->key = key; s->sr = sr; s->failedRun = -1; s->loadEma = 0.f; s->over = 0; s->spikes = 0;
-            ST(s->lastUse, t); ST(s->want, VS_RUN_NONE);
+            ST(s->lastUse, t); ST(s->want, VS_RUN_NONE); ST(s->wantVar, 0);
             return s;
         }
     }
@@ -415,6 +428,7 @@ void vs_engine_process(void *key, float sr, int fmt, const VSChan *ch, int nch, 
     Slot *sl = slot_get(key, sr, t0);
     if (run == VS_RUN_FAILSAFE || !sl) { failsafe(&s, fmt, ch, nch, frames); g_stats.running = VS_RUN_FAILSAFE; return; }
     ST(sl->lastUse, t0);
+    if (LD(sl->wantVar) != s.fastDelay) { ST(sl->wantVar, s.fastDelay); dispatch_semaphore_signal(g_sem); }
     if (LD(sl->want) != run) { ST(sl->want, run); dispatch_semaphore_signal(g_sem); }
     if (sl->failedRun == run) {                                 // création impossible (mémoire) : moteur suivant
         degrade(s.engine, run, VS_REASON_CREATE_FAILED);
@@ -494,7 +508,7 @@ int vs_engine_render_offline(const VSSettings *s, float sr, const float *in, flo
     int run = effective_run(s->engine);
     *seconds = 0; *latencyMs = 0;
     if (run == VS_RUN_FAILSAFE) { memcpy(out, in, sizeof(float) * (size_t)n); return run; }
-    VSInst *inst = inst_create(run, sr);
+    VSInst *inst = inst_create(run, sr, s->fastDelay);
     if (!inst) { memcpy(out, in, sizeof(float) * (size_t)n); return VS_RUN_FAILSAFE; }
     *latencyMs = inst_latency_ms(inst);
     uint64_t t0 = now_ns();

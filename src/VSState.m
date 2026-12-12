@@ -27,7 +27,7 @@ void vs_state_defaults(VSSettings *s) {
     memset(s, 0, sizeof(*s));
     // par défaut : le combo préféré (moteur Rapide + préréglage Douce)
     s->enabled = 1; s->engine = VS_ENGINE_FAST; s->fastMode = 1; s->failSilence = 1;
-    s->deesser = 1; s->gate = 1; s->eq = 1;
+    s->deesser = 1; s->gate = 1; s->eq = 1; s->fastDelay = 0;
     const VSPreset *p = &kVSPresets[0];
     s->preset = 1; s->semitones = p->semitones; s->formantPct = p->formantPct; s->breath = p->breath;
     s->smooth = p->smooth; s->vibrato = p->vibrato; s->expr = p->expr;
@@ -46,6 +46,7 @@ void vs_state_clamp(VSSettings *s) {
     s->formantPct = roundf(clampf_(s->formantPct, -20.f, 40.f));
     s->breath = roundf(clampf_(s->breath, 0.f, 1.f) * 20.f) / 20.f;
     s->smooth = clampi_(s->smooth, 0, 7); s->vibrato = clampi_(s->vibrato, 0, 7); s->expr = clampi_(s->expr, 0, 7);
+    if (s->fastDelay < 0 || s->fastDelay > 2) s->fastDelay = 0;
     s->deesser = s->deesser ? 1 : 0; s->gate = s->gate ? 1 : 0; s->eq = s->eq ? 1 : 0;
 }
 
@@ -92,7 +93,7 @@ void vs_fab_on_change(void (^cb)(void)) { g_fabCb = cb; }
 // ── format 64 bits publié par notifyd ──
 // 63 valide · 0 actif · 1-2 moteur · 3-4 qualité Rapide · 5-6 préréglage · 7 silence si panne
 // 8-15 demi-tons×2+64 · 16-21 formants+20 · 22-26 souffle×20 · 27-29 lissage · 30-32 vibrato
-// 33-35 expressivité · 36 de-esser · 37 gate · 38 EQ · 39-62 réservé
+// 33-35 expressivité · 36 de-esser · 37 gate · 38 EQ · 39-40 délai Rapide · 41-62 réservé
 uint64_t vs_state_pack(const VSSettings *s) {
     uint64_t v = 1ULL << 63;
     v |= (uint64_t)(s->enabled & 1);
@@ -109,6 +110,7 @@ uint64_t vs_state_pack(const VSSettings *s) {
     v |= (uint64_t)(s->deesser & 1) << 36;
     v |= (uint64_t)(s->gate & 1) << 37;
     v |= (uint64_t)(s->eq & 1) << 38;
+    v |= (uint64_t)(s->fastDelay & 3) << 39;
     return v;
 }
 
@@ -128,6 +130,7 @@ int vs_state_unpack(uint64_t v, VSSettings *s) {
     s->deesser = (int)((v >> 36) & 1);
     s->gate = (int)((v >> 37) & 1);
     s->eq = (int)((v >> 38) & 1);
+    s->fastDelay = (int)((v >> 39) & 3);
     vs_state_clamp(s);
     return 1;
 }
@@ -156,6 +159,7 @@ static int load_v9(VSSettings *s) {
             else if (sscanf(line, "deesser=%d", &i) == 1) s->deesser = i;
             else if (sscanf(line, "gate=%d", &i) == 1) s->gate = i;
             else if (sscanf(line, "eq=%d", &i) == 1) s->eq = i;
+            else if (sscanf(line, "fastdelay=%d", &i) == 1) s->fastDelay = i;
             else if (sscanf(line, "cfgver=%d", &i) == 1) g_cfgVer = i;
             else if (sscanf(line, "fabside=%d", &i) == 1) g_fabSide = i & 1;
             else if (sscanf(line, "faby=%f", &x) == 1) g_fabY = (x >= 0.f && x <= 1.f) ? x : 0.3f;
@@ -193,9 +197,9 @@ static void save_file(void) {                   // ne réussit que hors sandbox 
         if (!f) continue;
         fprintf(f, "cfgver=2\n");
         fprintf(f, "enabled=%d\nengine=%d\nfastmode=%d\npreset=%d\nfailsilence=%d\nsemitones=%.1f\nformantpct=%.0f\n"
-                   "breath=%.2f\nsmooth=%d\nvibrato=%d\nexpr=%d\ndeesser=%d\ngate=%d\neq=%d\nfabside=%d\nfaby=%.3f\n",
+                   "breath=%.2f\nsmooth=%d\nvibrato=%d\nexpr=%d\ndeesser=%d\ngate=%d\neq=%d\nfastdelay=%d\nfabside=%d\nfaby=%.3f\n",
                 s.enabled, s.engine, s.fastMode, s.preset, s.failSilence, s.semitones, s.formantPct,
-                s.breath, s.smooth, s.vibrato, s.expr, s.deesser, s.gate, s.eq, g_fabSide, g_fabY);
+                s.breath, s.smooth, s.vibrato, s.expr, s.deesser, s.gate, s.eq, s.fastDelay, g_fabSide, g_fabY);
         fclose(f);
         return;
     }

@@ -22,6 +22,7 @@ typedef struct VSSettings {
     int   vibrato;       // 0..7
     int   expr;          // 0..7  expressivité (amplitude de l'intonation)
     int   deesser, gate, eq;
+    int   fastDelay;     // moteur Rapide : 0 = Direct (150 ms), 1 = Soigné (~180 ms), 2 = Maximum (~210 ms)
 } VSSettings;
 
 typedef struct VSPreset {

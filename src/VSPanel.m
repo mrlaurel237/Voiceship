@@ -30,6 +30,7 @@ static const CGFloat FAB_ACTIVE = 0.85;     // quand on la touche
 @property (nonatomic, strong) UILabel *engineInfo, *lSemi, *lForm, *lBreath, *lSmooth, *lVib, *lExpr, *testInfo, *stats, *diag, *licLabel;
 @property (nonatomic, strong) UISlider *sSemi, *sForm, *sBreath, *sSmooth, *sVib, *sExpr;
 @property (nonatomic, strong) NSArray<UIButton *> *presetBtns;
+@property (nonatomic, strong) UIButton *delayBtn;
 @property (nonatomic, strong) UIButton *fastModeBtn, *recBtn, *aBtn, *bBtn, *retryBtn, *aiBtn;
 @property (nonatomic, strong) UILabel *aiInfo;
 @property (nonatomic, strong) NSTimer *timer, *sbTimer;
@@ -200,6 +201,9 @@ static const CGFloat W = 300, PAD = 14;
     [self label:@"(désactivé : ta vraie voix passe si le moteur s'arrête)" size:10 color:[UIColor colorWithWhite:0.5 alpha:1] lines:1];
     self.fastModeBtn = [self button:@"" frame:CGRectMake(PAD, self.y + 4, W - 2 * PAD, 34) action:@selector(fastModeTap)];
     self.y += 42;
+    self.delayBtn = [self button:@"" frame:CGRectMake(PAD, self.y, W - 2 * PAD, 34) action:@selector(delayTap)];
+    self.y += 38;
+    [self label:@"(plus de délai = voix plus lisse et plus douce, un peu plus de retard)" size:10 color:[UIColor colorWithWhite:0.5 alpha:1] lines:2];
 
     // ── mode test ──
     [self section:@"MODE TEST — compare ta voix (A) et le résultat (B)"];
@@ -297,8 +301,13 @@ static const CGFloat W = 300, PAD = 14;
     static NSString *fm[4] = {@"A — standard", @"B — naturel", @"C — doux", @"D — très doux"};
     [self.fastModeBtn setTitle:[NSString stringWithFormat:@"Qualité du moteur Rapide : %@", fm[s.fastMode & 3]] forState:UIControlStateNormal];
     self.fastModeBtn.alpha = s.engine == VS_ENGINE_FAST ? 1.0 : 0.45;
-    for (UIControl *c in @[self.sSmooth, self.sVib, self.sExpr, self.swDeess, self.swGate, self.swEq])
+    static const char *dl[3] = {"Direct (≈ 150 ms)", "Soigné (≈ 180 ms) + finition", "Maximum (≈ 210 ms) + finition"};
+    [self.delayBtn setTitle:[NSString stringWithFormat:@"Délai Rapide : %@", U(dl[s.fastDelay % 3])] forState:UIControlStateNormal];
+    self.delayBtn.alpha = s.engine == VS_ENGINE_FAST ? 1.0 : 0.45;
+    for (UIControl *c in @[self.sSmooth, self.sVib, self.sExpr, self.swGate])
         c.enabled = s.engine != VS_ENGINE_FAST;
+    for (UIControl *c in @[self.swDeess, self.swEq])               // utilisés aussi par la finition de Rapide
+        c.enabled = s.engine != VS_ENGINE_FAST || s.fastDelay > 0;
     // rose transparent quand la voix est modifiée, noir quand elle est désactivée
     self.fab.backgroundColor = s.enabled ? [vsAccent() colorWithAlphaComponent:0.75] : [UIColor colorWithWhite:0.0 alpha:0.75];
     self.favBtn.backgroundColor = (s.engine == VS_ENGINE_FAST && s.preset == 1) ? vsAccent() : vsCard();
@@ -321,7 +330,7 @@ static const CGFloat W = 300, PAD = 14;
     static NSString *req[3] = {@"Rapide", @"Naturel", @"IA"};
     NSMutableString *info = [NSMutableString new];
     if (s.engine == VS_ENGINE_FAST)
-        [info appendString:@"Rapide : moteur Signalsmith (ton préféré avec Douce). Latence ≈ 150 ms."];
+        [info appendString:@"Rapide : moteur Signalsmith (ton préféré avec Douce). Choisis le délai plus bas : Direct, Soigné ou Maximum."];
     else if (s.engine == VS_ENGINE_NATURAL)
         [info appendString:@"Naturel : source-filtre (hauteur, formants et souffle séparés). Latence ≈ 33 ms."];
     else
@@ -411,6 +420,7 @@ static const CGFloat W = 300, PAD = 14;
     [self commit];
 }
 - (void)fastModeTap { g_set.fastMode = (g_set.fastMode + 1) & 3; [self commit]; }
+- (void)delayTap { g_set.fastDelay = (g_set.fastDelay + 1) % 3; [self commit]; }
 - (void)recTap { [VSTester.shared toggleRecording]; [self refreshTestButtons]; }
 - (void)aTap { [VSTester.shared playOriginal]; }
 - (void)bTap { [VSTester.shared playProcessed]; }
